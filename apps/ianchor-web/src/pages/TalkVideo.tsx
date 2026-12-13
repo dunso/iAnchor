@@ -69,7 +69,7 @@ export default function TalkVideo() {
                     <label className="g-check"><input type="checkbox" checked={useLLM} onChange={e => setUseLLM(e.target.checked)} />🤖 调用 AI 生成文案</label>
                     <div className="pill-row" style={{ marginLeft: 'auto' }}>
                       <label className={`pill ${llmProvider==='云端 API'?'active':''}`}><input type="radio" name="llm" checked={llmProvider==='云端 API'} onChange={()=>setLlmProvider('云端 API')} style={{display:'none'}} />云端 API</label>
-                      <label className={`pill ${llmProvider==='本地 Ollama'?'active':''}`}><input type="radio" name="llm" checked={llmProvider==='本地 Ollama'} onChange={()=>setLlmProvider('本地 Ollama')} style={{display:'none'}} />本地 Ollama</label>
+                      <label className={`pill ${llmProvider==='本地 Splash'?'active':''}`}><input type="radio" name="llm" checked={llmProvider==='本地 Splash'} onChange={()=>setLlmProvider('本地 Splash')} style={{display:'none'}} />本地 Splash</label>
                     </div>
                   </div>
                   <button className="g-btn" onClick={handleGenerateScript} style={{ alignSelf: 'flex-end' }}>✍️ 生成文案</button>

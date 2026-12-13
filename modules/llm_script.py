@@ -1,12 +1,13 @@
 """
 LLM 口播稿生成模块
-支持 DeepSeek API (首选) 和 Ollama 本地模型 (备选)
+支持 DeepSeek API (云端) / Splash 本地服务 / Ollama 本地模型
 
-输入: 股票相关文本段落
+输入: 主题与参考素材文本
 输出: 结构化口播稿 JSON (title, script, segments)
 
 Provider:
   - deepseek:  DeepSeek API (openai 兼容), 速度快质量高
+  - splash:    Splash 本地服务 (openai 兼容, 免鉴权)
   - ollama:    Ollama 本地模型
 """
 
@@ -22,29 +23,29 @@ import requests
 logger = logging.getLogger(__name__)
 
 # ─── Prompt 模板 ───────────────────────────────────────
-SYSTEM_PROMPT = """你是资深财经主播。根据用户输入生成自然流畅的口播稿。
+SYSTEM_PROMPT = """你是资深口播稿创作者。根据用户输入生成自然流畅的口播稿。
 
 核心规则：
 1. 用户输入短 → 围绕主题扩展成完整口播
 2. 用户输入长 → 提取核心要点，去掉冗余
 3. 每段 20~40 字，口语化，适合 TTS 朗读
-4. 每段附带该时刻的关键行情数据（可视化用）
+4. 每段附带该时刻的关键数据点（可视化用，素材中没有则不填）
 5. 像真人主播说话，不要模板化开头，每段开头自然不同⚠️重要：所有数字保持原始阿拉伯数字格式（如"150.25"、"-3.2%"、"¥150.25"），绝对禁止转换为中文数字（如"一百五十点二五"）。数据格式必须与原格式一致。
 
 """
 
 USER_PROMPT_TEMPLATE = """{stock_text}
 
-请严格按照上述【口播要求】的指示，参考【参考素材】中的数据，创作一篇口播稿。
+请严格按照上述【口播要求】的指示，参考【参考素材】中的内容，创作一篇口播稿。
 
 核心规则：
 - 严格遵循【口播要求】中描述的格式、风格、分段方式
-- **只使用【参考素材】中已有数据，绝不编造任何数字、价格、涨跌幅、成交量**
+- **只使用【参考素材】中已有的信息和数字，绝不编造素材中没有的任何数字或事实**
 - 仅重新组织语言使其更口语化，素材不够时可用衔接词、过渡句、语气词等扩充
 - 生成 8~15 段，全文总字数 600~900 字。每段 40~80 字
-- 素材中没有的数字，对应 data 字段写 "--"，不要自己填数字
+- 素材中没有的数字或事实，绝不自行编造填补
 - 每段开头句式各不相同，像专业主播自然讲述
-- 每段附带结构化数据：price(数字，无则"--")、change_pct(数字，无则"--")、volume(字符串，无则"--")、time_label(字符串，无则"")
+- 每段可附带 data 字段记录辅助信息（如时间标签），没有合适的信息则给空对象
 - ⚠️数字保持阿拉伯数字格式（如"150.25"、"-3.2%"），绝对禁止转换为中文数字（如"一百五十点二五"）
 
 请输出标准 JSON 格式（不要 Markdown 代码块）：
@@ -54,7 +55,7 @@ USER_PROMPT_TEMPLATE = """{stock_text}
     "segments": [
       {{
         "text": "这段文字内容...",
-        "data": {{"time_label": "09:30", "price": 150.25, "change_pct": -3.2, "volume": "8500 万股"}}
+        "data": {{"time_label": "09:30"}}
       }}
     ]
   }}"""
@@ -81,6 +82,10 @@ class LLMScriptGenerator:
         # Ollama 配置
         self.ollama_api_base = cfg.get("ollama_api_base", "http://localhost:11434")
 
+        # Splash 本地服务配置 (OpenAI 兼容, 免鉴权)
+        self.splash_api_base = cfg.get("splash_api_base", "http://127.0.0.1:8000")
+        self.splash_model = cfg.get("splash_model", "") or self.model
+
     # ─── 可用性检查 ────────────────────────────────────
 
     def check_availability(self) -> bool:
@@ -89,6 +94,8 @@ class LLMScriptGenerator:
             return self._check_deepseek()
         elif self.provider == "ollama":
             return self._check_ollama()
+        elif self.provider == "splash":
+            return self._check_splash()
         else:
             logger.warning(f"未知 provider: {self.provider}")
             return False
@@ -139,6 +146,27 @@ class LLMScriptGenerator:
             logger.warning(f"检查 Ollama 状态异常: {e}")
             return False
 
+    def _check_splash(self) -> bool:
+        """检查 Splash 本地服务是否可用 (OpenAI 兼容 /v1/models)"""
+        try:
+            resp = requests.get(f"{self.splash_api_base}/v1/models", timeout=360000)
+            if resp.status_code == 200:
+                models = [m.get("id", "") for m in resp.json().get("data", [])]
+                if self.splash_model in models:
+                    logger.info(f"Splash 可用，模型: {self.splash_model}")
+                    return True
+                logger.warning(
+                    f"Splash 服务在线但未找到模型 {self.splash_model}, 已加载: {models}")
+                return False
+            logger.warning(f"Splash 服务响应异常: {resp.status_code}")
+            return False
+        except requests.ConnectionError:
+            logger.error(f"无法连接 Splash 服务 ({self.splash_api_base})")
+            return False
+        except Exception as e:
+            logger.warning(f"检查 Splash 状态异常: {e}")
+            return False
+
     # ─── 生成入口 ──────────────────────────────────────
 
     def generate(self, stock_text: str = "", topic: str = "",
@@ -155,7 +183,7 @@ class LLMScriptGenerator:
         else:
             # CLI 兼容：自动包装
             user_prompt = USER_PROMPT_TEMPLATE.format(
-                stock_text=f"【口播要求】\n根据以下信息创作一篇口播稿，按内容自然分段，每段带数据。\n\n【参考素材】\n{stock_text}")
+                stock_text=f"【口播要求】\n根据以下信息创作一篇口播稿，按内容自然分段。\n\n【参考素材】\n{stock_text}")
 
         last_error = None
         for attempt in range(retry + 1):
@@ -179,6 +207,8 @@ class LLMScriptGenerator:
             return self._call_deepseek(user_prompt)
         elif self.provider == "ollama":
             return self._call_ollama(user_prompt)
+        elif self.provider == "splash":
+            return self._call_splash(user_prompt)
         else:
             raise ValueError(f"不支持的 provider: {self.provider}")
 
@@ -276,6 +306,47 @@ class LLMScriptGenerator:
         content = data.get("message", {}).get("content", "")
         if not content:
             raise ValueError("Ollama 返回空内容")
+        return content
+
+    # ─── Splash 本地服务调用 ───────────────────────────
+
+    def _call_splash(self, user_prompt: str) -> str:
+        """调用 Splash 本地服务 (OpenAI 兼容 /v1/chat/completions, 免鉴权)"""
+        payload = {
+            "model": self.splash_model,
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": False,
+        }
+
+        logger.info(f"Splash 调用中 ({self.splash_model})...")
+        resp = requests.post(
+            f"{self.splash_api_base}/v1/chat/completions",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        logger.info("Splash 响应成功")
+
+        choices = data.get("choices", [])
+        if not choices:
+            raise ValueError("Splash 返回空 choices")
+        content = choices[0].get("message", {}).get("content", "")
+        if not content:
+            raise ValueError("Splash 返回空内容")
+
+        usage = data.get("usage", {})
+        if usage:
+            logger.debug(
+                f"Splash tokens: prompt={usage.get('prompt_tokens')}, "
+                f"completion={usage.get('completion_tokens')}"
+            )
         return content
 
     # ─── 响应解析 ──────────────────────────────────────
