@@ -110,3 +110,10 @@ pipeline:
   skip_subtitle: false
   keep_intermediates: true
   open_on_complete: false
+
+# ---- 抖音视频 (独立创作链路, 无数字人) ----
+douyin:
+  bgm_dir: "./assets/bgm"        # 免版权音乐库目录
+  bgm_volume: 0.2                 # BGM 混音音量 (相对配音)
+  default_bgm: ""                 # 默认曲目名 (空=不混音)
+  max_duration: 0                 # 默认时长上限 (秒, 0=不限)

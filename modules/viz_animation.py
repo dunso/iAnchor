@@ -125,10 +125,14 @@ class VizAnimationGenerator:
                  output_path: str, timestamps: list = None) -> str:
         logger.info(f"===== VizAnimationGenerator.generate() 开始: mode={self.mode}, title={title[:40] if title else ''}, {len(segments) if segments else 0} segs, {duration:.1f}s, ts={len(timestamps) if timestamps else 0} =====")
         # Prepend cover frame (extract date from script)
-        all_text = title + " " + " ".join(
-            seg.get("text", "") for seg in segments)
-        cover_path = self._make_cover_frame(all_text)
-        has_cover = cover_path is not None
+        # 验收调整: douyin 模式无时间封面, 第一帧直接是内容 (hook 图)
+        has_cover = False
+        cover_path = None
+        if self.mode != "douyin":
+            all_text = title + " " + " ".join(
+                seg.get("text", "") for seg in segments)
+            cover_path = self._make_cover_frame(all_text)
+            has_cover = cover_path is not None
 
         if self.mode == "sd":
             result = self._gen_sd_slideshow(title, segments, duration,
@@ -151,6 +155,9 @@ class VizAnimationGenerator:
         elif self.mode == "remotion":
             result = self._gen_remotion_video(title, segments, duration,
                                                output_path, timestamps)
+        elif self.mode == "douyin":
+            result = self._gen_douyin_video(title, segments, duration,
+                                            output_path, timestamps)
         else:
             result = self._gen_card_slideshow(title, segments, duration,
                                               output_path, timestamps)
@@ -451,18 +458,20 @@ class VizAnimationGenerator:
             return self._gen_sd_flux(text, output, label)
         return self._gen_sd_mflux(text, output, label)
 
-    def _gen_sd_mflux(self, text: str, output: str, label: str = "") -> bool:
-        """mflux Z-Image-Turbo 出图"""
-        if self.comic_style:
-            prompt = self._comic_sd_prompt(text)
-        else:
-            moods = ["rising up trend bullish green", "market overview neutral blue",
-                     "volatile trading red green", "steady growth upward gold",
-                     "closing bell summary orange", "data analytics dashboard"]
-            mood = moods[hash(text) % len(moods)]
-            prompt = (f"financial stock market abstract art, {mood}, "
-                      f"professional dark background, clean minimal, "
-                      f"bloomberg terminal style, 8k")
+    def _gen_sd_mflux(self, text: str, output: str, label: str = "",
+                      prompt: str = "") -> bool:
+        """mflux Z-Image-Turbo 出图; prompt 非空直接用 (v2 抖音模板), 否则原逻辑"""
+        if not prompt:
+            if self.comic_style:
+                prompt = self._comic_sd_prompt(text)
+            else:
+                moods = ["rising up trend bullish green", "market overview neutral blue",
+                         "volatile trading red green", "steady growth upward gold",
+                         "closing bell summary orange", "data analytics dashboard"]
+                mood = moods[hash(text) % len(moods)]
+                prompt = (f"financial stock market abstract art, {mood}, "
+                          f"professional dark background, clean minimal, "
+                          f"bloomberg terminal style, 8k")
         import shutil as _sh
         mflux_bin = "mflux-generate-z-image-turbo"
         found = next((p for p in [
@@ -804,6 +813,122 @@ class VizAnimationGenerator:
         shutil.rmtree(chunk_dir, ignore_errors=True)
         return ""
 
+    # ═══════════════════════════════════════════════
+    #  模式 9: 抖音 Motion Graphics (全屏竖屏, hook + 逐句动画)
+    # ═══════════════════════════════════════════════
+
+    def _sd_cache_dir(self, model_name: str) -> str:
+        """文生图缓存目录 (与 sd 模式共享; 缓存键含宽/高/模型, 不互串)"""
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            ".cache", "sd")
+        return os.path.join(root, model_name)
+
+    def _douyin_image_prompt(self, text: str) -> str:
+        """抖音图片 prompt 模板 (v2 D3: 句子原文 + 竖屏构图后缀)"""
+        return (f"{text}，竖屏短视频配图，主体居中偏上，画面电影感，"
+                f"高细节，竖屏构图 9:16")
+
+    def _gen_douyin_video(self, title, segments, duration,
+                          output_path, timestamps):
+        """Douyin: 逐句 mflux 文生图 + Ken Burns 运镜 (v2 图片类视觉)
+
+        v1 为 Remotion 文字卡片 (DouyinMotion 组件保留备用, 不再使用); v2 起
+        图片类视觉: 逐句文生图 → Ken Burns 运镜 → 拼接。失败直接 raise,
+        不跳过不降级。契约: ai-work/douyin-video/v2/design/接口设计说明_V2.md。
+
+        音画同步: hook 让位于首句 (hook 窗口 [0, min(3, dur/4, 首句end)]),
+        首句图片窗口顺延至 hook 之后; 无句时 hook 覆盖整段; 总时长恒 = duration。
+        """
+        logger.info(f"_gen_douyin_video(v2) 开始: {len(segments)} segs, "
+                    f"{duration:.1f}s, {self.width}x{self.height}")
+        import hashlib
+        ts_list = timestamps if timestamps else [{
+            "start": 0, "end": duration, "text": ""
+        }]
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+
+        # 非空句列表 (自然时间戳)
+        sentences = []
+        for ts in ts_list:
+            text = (ts.get("text") or "").strip()
+            if not text:
+                continue
+            sentences.append((text, float(ts["start"]), float(ts["end"])))
+
+        # 出图任务: hook (标题非空) + 逐句; hook 窗口不吞首句 (音画同步)
+        img_jobs = []  # (text, t_start, t_end)
+        hook_text = (title or "").strip()
+        hook_end = 0.0
+        if hook_text:
+            hook_end = min(3.0, duration / 4)
+            if sentences:
+                hook_end = min(hook_end, sentences[0][2])
+            else:
+                hook_end = duration  # 无句: hook 覆盖整段
+            img_jobs.append((hook_text, 0.0, hook_end))
+        for idx, (text, s, e) in enumerate(sentences):
+            start = max(s, hook_end) if idx == 0 else s
+            if e - start < 0.5:
+                # 首句被 hook 完全覆盖 (音频仍在 hook 画面下播放, 字幕同步)
+                logger.info(f"抖音首句被 hook 覆盖, 跳过其图片: {text[:20]}")
+                continue
+            img_jobs.append((text, start, e))
+
+        if not img_jobs:
+            raise RuntimeError("抖音出图失败: 无可生成图片 (无 hook 且无非空句)")
+
+        # 逐句出图: 缓存命中跳过; 失败重试至 3 次 (退避 2s), 仍失败 raise
+        img_dir = self._sd_cache_dir(self.sd_model)
+        os.makedirs(img_dir, exist_ok=True)
+        img_files = []
+        total = len(img_jobs)
+        for i, (text, t_start, t_end) in enumerate(img_jobs):
+            cache_key = hashlib.md5(
+                f"{text}|{self.width}|{self.height}|{self.sd_model}".encode()
+            ).hexdigest()[:12]
+            img_path = os.path.join(img_dir, f"sd_{i:03d}_{cache_key}.png")
+            if os.path.isfile(img_path) and os.path.getsize(img_path) > 1024:
+                logger.info(f"抖音图 {i + 1}/{total} 命中缓存: {text[:20]}...")
+                img_files.append((img_path, t_start, t_end))
+                continue
+            logger.info(f"抖音图 {i + 1}/{total} 开始生成: {text[:20]}...")
+            prompt = self._douyin_image_prompt(text)
+            ok = False
+            for attempt in range(3):
+                try:
+                    ok = self._gen_sd_mflux(text, img_path,
+                                            label=f"抖音 {i + 1}/{total}",
+                                            prompt=prompt)
+                except Exception as e:
+                    logger.warning(f"抖音图 {i + 1} 第 {attempt + 1} 次异常: {e}",
+                                   exc_info=True)
+                    ok = False
+                if ok and os.path.isfile(img_path) \
+                        and os.path.getsize(img_path) > 1024:
+                    break
+                ok = False
+                if attempt < 2:
+                    time.sleep(2)  # backoff before retry
+            if not ok:
+                logger.error(f"抖音图 {i + 1} 3 次重试后仍失败: {text[:30]}")
+                raise RuntimeError(f"抖音出图失败: {text[:30]}")
+            img_files.append((img_path, t_start, t_end))
+
+        # Ken Burns 运镜拼接 (四种确定性运镜, 片段缓存; 产物在 .cache/kb 下)
+        result = self._concat_slides_kenburns(img_files, output_path)
+        if not result or not os.path.isfile(result) \
+                or os.path.getsize(result) <= 1024:
+            logger.error(f"抖音拼接产物校验失败: {result!r}")
+            raise RuntimeError(f"抖音拼接产物校验失败: {result!r}")
+        # 拷贝到 output_path, 保持会话目录产物约定 (缓存文件保留供复用)
+        abs_out = os.path.abspath(output_path)
+        if os.path.abspath(result) != abs_out:
+            shutil.copy2(result, abs_out)
+        if not os.path.isfile(abs_out) or os.path.getsize(abs_out) <= 1024:
+            logger.error(f"抖音拼接产物拷贝校验失败: {abs_out}")
+            raise RuntimeError(f"抖音拼接产物拷贝校验失败: {abs_out}")
+        logger.info(f"_gen_douyin_video(v2) 完成: {abs_out}")
+        return abs_out
     # ═══════════════════════════════════════════════
     #  模式 4: Manim 动画 (数字滚动 + 过渡效果)
     # ═══════════════════════════════════════════════

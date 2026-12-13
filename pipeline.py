@@ -148,7 +148,8 @@ class DigitalHumanPipeline:
 
         return status
 
-    def run(self, image_path: str, stock_text: str, skip_llm: bool = False, script_data: dict = None, animation_only: bool = False):
+    def run(self, image_path: str, stock_text: str, skip_llm: bool = False, script_data: dict = None, animation_only: bool = False,
+            with_subtitles: bool = None, bgm_path: str = "", max_duration: float = 0.0):
         """运行完整 Pipeline"""
         start_time = time.time()
 
@@ -256,9 +257,14 @@ class DigitalHumanPipeline:
         # ─── Step 4: 字幕生成 ───
         current += 1
         print_step(current, total_steps, "字幕生成")
-        if animation_only:
+        # with_subtitles 显式值优先; None 沿用现状 (animation_only 时跳过)
+        if with_subtitles is not None:
+            skip_subtitle = not with_subtitles
+        else:
+            skip_subtitle = animation_only
+        if skip_subtitle:
             srt_result = {"srt": "", "clip": ""}
-            logger.info("animation_only 模式: 跳过字幕")
+            logger.info("字幕跳过 (animation_only 或 with_subtitles=False)")
         else:
             srt_result = self._step_subtitle(
                 audio_result.get("sub_segments", script_data["segments"]),
@@ -284,6 +290,48 @@ class DigitalHumanPipeline:
             duration,
         )
         self.results["final"] = final_path
+
+        # ─── Step 6: BGM 混音 (可选, 抖音链路 R10) ───
+        if bgm_path:
+            logger.info(f"BGM 混音开始: {bgm_path}")
+            bgm_volume = self.config.get("douyin", {}).get("bgm_volume", 0.2)
+            bgm_out = str(self.final_path) + ".bgm.mp4"
+            self.composer.mix_bgm(final_path, bgm_path, bgm_out,
+                                  bgm_volume=bgm_volume)
+            os.replace(bgm_out, final_path)
+            logger.info(f"BGM 混音完成: {final_path}")
+
+        # ─── Step 7: 时长裁剪 (可选, 抖音链路 R12) ───
+        if max_duration and max_duration > 0:
+            actual_dur = self._get_audio_dur(final_path)
+            if actual_dur > max_duration:
+                # 优先切在 <= 上限的最大分句边界, 避免截断语音
+                cut_point = None
+                for ts in audio_result.get("timestamps", []):
+                    try:
+                        end = float(ts.get("end", 0))
+                    except (ValueError, TypeError):
+                        continue
+                    if end <= max_duration and (cut_point is None or end > cut_point):
+                        cut_point = end
+                if cut_point is None:
+                    cut_point = max_duration
+                    logger.warning(f"无 <= {max_duration:.1f}s 的分句边界, 硬切 (可能截断语音)")
+                logger.info(f"时长裁剪: {actual_dur:.1f}s -> {cut_point:.1f}s (上限 {max_duration:.1f}s)")
+                trimmed = str(self.final_path) + ".trimmed.mp4"
+                cmd = ["ffmpeg", "-y", "-i", final_path,
+                       "-t", f"{cut_point:.3f}", "-c", "copy", trimmed]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True,
+                                          timeout=3600)
+                except subprocess.TimeoutExpired:
+                    logger.error("时长裁剪 ffmpeg 超时")
+                    raise
+                if proc.returncode != 0:
+                    logger.error(f"时长裁剪失败: {proc.stderr[-300:] if proc.stderr else ''}")
+                    raise RuntimeError(f"时长裁剪失败: ffmpeg 退出码={proc.returncode}")
+                os.replace(trimmed, final_path)
+                logger.info(f"时长裁剪完成: {final_path}")
 
         # ─── 完成 ───
         elapsed = time.time() - start_time
