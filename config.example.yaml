@@ -15,10 +15,12 @@ llm:
   deepseek_api_base: "https://api.deepseek.com"
   deepseek_api_key: "你的DeepSeek_API_KEY"
   ollama_api_base: "http://localhost:11434"
-  ollama_model: "qwen2.5:7b"           # WebUI 选「本地 Ollama」时使用的模型
+  ollama_model: "qwen2.5:7b"           # provider=ollama 时使用 (WebUI 本地选项已改为 Splash)
+  splash_api_base: "http://127.0.0.1:8000"      # Splash 本地服务 (OpenAI 兼容, 免鉴权)
+  splash_model: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"        # Splash 加载的模型 ID (curl http://127.0.0.1:8000/v1/models 查看)
   temperature: 0.3
   max_tokens: 16384
-  system_prompt: '你是一位资深财经记者。把输入的股票信息改写成简洁克制的口播稿。
+  system_prompt: '你是一位资深内容创作者。把输入的主题信息改写成简洁克制的口播稿。
 
       要求：平实冷静、信息密度高、不堆砌形容词、不喊口号。JSON 格式输出。
 

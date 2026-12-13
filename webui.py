@@ -91,23 +91,25 @@ def _pop_logs() -> str:
 
 
 LLM_CLOUD = "云端 API"
-LLM_LOCAL = "本地 Ollama"
+LLM_LOCAL = "本地 Splash"
 AV_LOCAL = "本地 mflux"
 AV_CLOUD = "云端 API"
 
 
 def _apply_llm_choice(config: dict, choice: str) -> str:
-    """UI 选择 → llm.provider, 本地时可用 llm.ollama_model 覆盖模型名"""
-    provider = "ollama" if str(choice).startswith("本地") else "deepseek"
-    llm_cfg = config.setdefault("llm", {})
-    llm_cfg["provider"] = provider
-    if provider == "ollama" and llm_cfg.get("ollama_model"):
-        llm_cfg["model"] = llm_cfg["ollama_model"]
+    """UI 选择 → llm.provider (本地=Splash, OpenAI 兼容免鉴权; 云端=deepseek)"""
+    provider = "splash" if str(choice).startswith("本地") else "deepseek"
+    config.setdefault("llm", {})["provider"] = provider
     return provider
 
 
 def _llm_unavailable_msg(config: dict) -> str:
     llm_cfg = config.get("llm", {})
+    if llm_cfg.get("provider") == "splash":
+        base = llm_cfg.get("splash_api_base", "http://127.0.0.1:8000")
+        model = llm_cfg.get("splash_model", "")
+        return (f"本地 Splash 不可用 ({base})。请确认 Splash 服务已启动"
+                f"(OpenAI 兼容接口), 期望模型: {model}")
     if llm_cfg.get("provider") == "ollama":
         base = llm_cfg.get("ollama_api_base", "http://localhost:11434")
         model = llm_cfg.get("model", "qwen2.5:7b")
@@ -396,7 +398,7 @@ def create_ui():
         gr.Markdown("# 🎬 iAnchor — AI 口播视频生成")
 
         cfg0 = _load_config()
-        llm_default = LLM_LOCAL if cfg0.get("llm", {}).get("provider") == "ollama" else LLM_CLOUD
+        llm_default = LLM_LOCAL if cfg0.get("llm", {}).get("provider") in ("splash", "ollama") else LLM_CLOUD
         av_default = AV_CLOUD if cfg0.get("avatar_gen", {}).get("provider") == "api" else AV_LOCAL
 
         with gr.Row():

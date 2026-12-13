@@ -9,7 +9,7 @@
   <a href="https://github.com/dunso/iAnchor"><img src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-orange"></a>
   <a href="https://github.com/dunso/iAnchor"><img src="https://img.shields.io/badge/python-3.13-blue"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green"></a>
-  <a href="https://platform.deepseek.com"><img src="https://img.shields.io/badge/LLM-DeepSeek-536DFE"></a>
+  <a href="https://platform.deepseek.com"><img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20Splash%20%7C%20Ollama-536DFE"></a>
   <a href="https://github.com/rany2/edge-tts"><img src="https://img.shields.io/badge/TTS-Edge-0078D7"></a>
   <a href="https://github.com/TMElyralab/MuseTalk"><img src="https://img.shields.io/badge/Lip_Sync-MuseTalk-FF6B6B"></a>
   <a href="https://github.com/Tongyi-MAI/Z-Image"><img src="https://img.shields.io/badge/Avatar_Gen-Z--Image-8A2BE2"></a>
@@ -28,7 +28,7 @@
 > **iAnchor automates the entire pipeline.** Drop in your topic and materials — it handles the rest.
 
 ```
-Input: "Shanghai Composite rose 1.5% to close at 3350, volume broke 1 trillion"
+Input: "Cold air is coming this week — temperatures will drop over 10°C across many regions"
 
   🤖 Script  →  🧑 AI Avatar  →  🗣️ Voice  →  👄 Lip Sync  →  📊 Cards  →  📝 Subtitles
                          ↓
@@ -41,13 +41,13 @@ Input: "Shanghai Composite rose 1.5% to close at 3350, volume broke 1 trillion"
 
 | Module | What It Does |
 |--------|-------------|
-| ✍️ **AI Scripting** | Topic + data → fluent narration. Cloud API / local Ollama switchable |
+| ✍️ **AI Scripting** | Topic + data → fluent narration. Cloud API / local Splash / local Ollama switchable |
 | 🧑 **AI Anchor Avatar** | HD anchor portrait generated from your script. Local Z-Image-Turbo / cloud API, manual upload supported |
 | 🗣️ **TTS Voice** | Microsoft Edge TTS, 16 voices, natural pronunciation |
 | 👄 **Lip Sync** | MuseTalk audio-driven, precise mouth-to-voice alignment |
-| 📊 **Dynamic Cards** | Price, change%, volume auto-switch with narration across 6 layouts |
+| 📊 **Dynamic Cards** | Material data (price, change%, etc.) auto-switches with narration across 6 layouts; text-only when no data |
 | 📝 **Sentence Subtitles** | Gold text + rounded pill background, split by punctuation |
-| 🎨 **4 Visual Modes** | PPT Cards / Manim / SD AI Images / Remotion React |
+| 🎨 **Visual Modes** | PPT Cards / Manim / SD·FLUX image gen / Wan AI video / Remotion — 9 modes |
 
 ---
 
@@ -81,8 +81,9 @@ bash start_ui.sh        # Open http://127.0.0.1:7860
 | Mode | Style | Best For |
 |------|-------|----------|
 | **card** `default` | PPT cards, 6 layouts | Data broadcast, product intro |
-| **manim** | Number animation + transitions | Premium feel |
-| **sd** | MLX SD 1.5 image gen | Artistic style |
+| **sd** / **flux** | mflux / FLUX image gen | Artistic style |
+| **manim** / **manim_comic** | Number animation / comic panels | Premium feel |
+| **wan** / **wan_api** / **bailian** | Wan AI video: local / Replicate / Bailian | Motion visuals |
 | **remotion** | React rendering | Deep customization |
 
 ---
@@ -103,15 +104,36 @@ Upload a photo, or pick "AI Generate" in the WebUI to design an anchor from your
 
 ---
 
+## 📱 Short-Video Pipeline (No Digital Human)
+
+A lighter creation path besides the digital-human broadcast: **AI script → TTS voice → mflux image gen → Ken Burns motion → subtitles → BGM mix**, producing vertical short videos fast.
+
+- **UI**: React WebUI (`apps/ianchor-web/`, Vite + FastAPI)
+- **BGM**: 3 CC0-licensed tracks bundled in `assets/bgm/` (Chopin nocturnes via Musopen). Enable with `douyin.default_bgm: "chopin-nocturne-op9n2"` in config.yaml; leave empty to skip mixing. Source & license ledger: `assets/bgm/LICENSES.md`
+
+```bash
+# Launch the React WebUI (two terminals)
+python apps/ianchor-web/server/api_server.py        # backend :10000
+cd apps/ianchor-web && npm install && npm run dev   # frontend :5173
+```
+
+---
+
 ## 🔧 Swap LLM
 
 ```yaml
+# Local Splash / any OpenAI-compatible service (no auth)
+llm:
+  provider: "splash"
+  splash_api_base: "http://127.0.0.1:8000"
+  splash_model: "your-model-id"
+
 # Local Ollama
 llm:
   provider: "ollama"
   model: "qwen2.5:7b"
 
-# Zhipu GLM-5.2
+# Zhipu GLM-5.2 (OpenAI-compatible cloud)
 llm:
   provider: "deepseek"
   deepseek_api_base: "https://open.bigmodel.cn/api/paas/v4"
@@ -126,17 +148,23 @@ llm:
 ```
 iAnchor/
 ├── install.sh        ← One-click setup
-├── start_ui.sh       ← Launch WebUI
+├── start_ui.sh       ← Launch WebUI (Gradio)
 ├── webui.py          ← Gradio interface
-├── pipeline.py       ← Main pipeline
+├── pipeline.py       ← Main pipeline (digital-human broadcast)
 ├── modules/
-│   ├── llm_script.py          ← LLM scripting
+│   ├── llm_script.py          ← LLM scripting (DeepSeek/Splash/Ollama)
 │   ├── avatar_image_gen.py    ← AI anchor avatar (mflux/API)
 │   ├── tts_generator.py       ← Edge TTS
 │   ├── avatar_driver.py       ← MuseTalk lip sync
-│   ├── viz_animation.py       ← 4 visual engines
+│   ├── viz_animation.py       ← Visual modes
 │   ├── subtitle_generator.py  ← Subtitles
-│   └── video_composer.py      ← FFmpeg composition
+│   ├── video_composer.py      ← FFmpeg composition + BGM mix
+│   └── wan_video.py           ← Wan AI video generation
+├── apps/
+│   └── ianchor-web/  ← React WebUI + FastAPI (short-video pipeline)
+├── assets/
+│   └── bgm/          ← CC0 BGM library (with LICENSES ledger)
+├── tests/            ← pytest tests
 ├── input/   ← Avatar (optional)
 └── output/  ← Videos
 ```
