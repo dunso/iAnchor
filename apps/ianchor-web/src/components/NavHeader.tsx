@@ -7,6 +7,7 @@ export default function NavHeader() {
       <nav className="app-nav">
         <NavLink to="/talk" className={({ isActive }) => isActive ? 'active' : ''}>📺 口播视频</NavLink>
         <NavLink to="/anim" className={({ isActive }) => isActive ? 'active' : ''}>🎬 动画视频</NavLink>
+        <NavLink to="/douyin" className={({ isActive }) => isActive ? 'active' : ''}>🎵 抖音视频</NavLink>
       </nav>
     </div>
   )

@@ -385,3 +385,87 @@ class VideoComposer:
         if process4.returncode != 0:
             logger.error(f"[subtitle_burn] ffmpeg 退出码={process4.returncode}")
         return str(output_path)
+
+    def mix_bgm(self, video_path: str, bgm_path: str, output_path: str,
+                bgm_volume: float = 0.2) -> str:
+        """
+        将 BGM 混入成片音轨 (FFmpeg amix, BGM 按 bgm_volume 压低)
+
+        Args:
+            video_path: 输入视频 (含配音音轨)
+            bgm_path: BGM 音频文件路径
+            output_path: 输出视频路径
+            bgm_volume: BGM 音量 (相对配音, 0~1)
+
+        Returns:
+            输出路径
+
+        Raises:
+            FileNotFoundError: 输入视频或 BGM 文件缺失 (不降级, 不静默跳过)
+            subprocess.CalledProcessError: ffmpeg 混音失败
+        """
+        logger.info(f"mix_bgm 开始: video={os.path.basename(video_path)}, "
+                    f"bgm={os.path.basename(bgm_path)}, volume={bgm_volume}")
+
+        # 文件缺失即抛异常 — CLAUDE.md 禁止降级: 不静默跳过 BGM
+        if not os.path.isfile(video_path):
+            logger.error(f"mix_bgm: 输入视频不存在: {video_path}")
+            raise FileNotFoundError(f"输入视频不存在: {video_path}")
+        if not os.path.isfile(bgm_path):
+            logger.error(f"mix_bgm: BGM 文件不存在: {bgm_path}")
+            raise FileNotFoundError(f"BGM 文件不存在: {bgm_path}")
+
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        # 两路音频归一化到 44100Hz 立体声再 amix;
+        # normalize=0 防止 amix 自动把音量减半 (保护配音音量);
+        # duration=first 让输出时长对齐配音音频
+        filter_complex = (
+            f"[0:a]aformat=sample_rates=44100:channel_layouts=stereo[voice];"
+            f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"volume={bgm_volume}[bgm];"
+            f"[voice][bgm]amix=inputs=2:duration=first:normalize=0[aout]"
+        )
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-i", bgm_path,
+            "-filter_complex", filter_complex,
+            "-map", "0:v",
+            "-map", "[aout]",
+            "-c:v", "copy",
+            "-c:a", self.audio_codec,
+            "-b:a", self.audio_bitrate,
+            str(output_path),
+        ]
+
+        logger.info("[mix_bgm] ffmpeg 启动...")
+        process = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1,
+        )
+        def _stream():
+            for line in iter(process.stdout.readline, ""):
+                line = line.rstrip("\n")
+                if line:
+                    logger.info(f"[mix_bgm] {line}")
+        t = threading.Thread(target=_stream, daemon=True)
+        t.start()
+        logger.info(f"[mix_bgm] ffmpeg PID={process.pid}")
+        try:
+            process.wait(timeout=3600)
+        except subprocess.TimeoutExpired:
+            logger.error("[mix_bgm] ffmpeg 超时, 强制终止")
+            try:
+                process.kill()
+            except Exception as e:
+                logger.warning(f"[mix_bgm] ffmpeg kill 失败: {e}")
+        t.join(timeout=10)
+        if process.returncode != 0:
+            logger.error(f"[mix_bgm] ffmpeg 退出码={process.returncode}, 混音失败")
+            raise subprocess.CalledProcessError(process.returncode, cmd)
+
+        logger.info(f"mix_bgm 完成: {output_path}")
+        return str(output_path)
